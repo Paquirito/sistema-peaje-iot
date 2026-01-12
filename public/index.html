@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard de Peaje - Sistema OCR</title>
+    <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <h1>Sistema automatizado de conteo y análisis de vehículos con almacenamiento de datos - Espol</h1>
+            <p>Procesamiento en tiempo real con IA</p>
+        </header>
+
+        <main class="dashboard">
+            <section class="control-panel">
+                <h2>Detección de Vehículo</h2>
+                <div class="form-group">
+                    <label for="imagen">Captura de Cámara / Sensor:</label>
+                    <input type="file" id="imagen" accept="image/*" capture="camera">
+                </div>
+                <div class="preview-container">
+                    <img id="preview" src="" alt="Vista previa del vehículo">
+                </div>
+                <button id="procesarBtn" class="btn btn-primary">Procesar Ingreso</button>
+            </section>
+
+            <section class="result-panel">
+                <h2>Validación de Sistema</h2>
+                <div id="resultado" class="resultado">
+                    <p id="resultadoTexto">Sistema en espera de detección...</p>
+                </div>
+            </section>
+
+            <section class="history-panel">
+                <h2>Historial de Cobros (Realtime)</h2>
+                <table class="tabla-historial">
+                    <thead>
+                        <tr>
+                            <th>Placa</th>
+                            <th>Último Paso</th>
+                            <th>N° de Pasadas</th> 
+                            <th>Valor Total a Pagar</th> 
+                        </tr>
+                    </thead>
+                    <tbody id="historialBody">
+                        <tr>
+                            <td colspan="4" class="sin-datos">Conectando con base de datos...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </section>
+
+            <section class="discount-panel" style="grid-column: 1 / -1;">
+                <h2>Auditoría de Beneficios y Cobro Individual</h2>
+                <table class="tabla-historial">
+                    <thead>
+                        <tr>
+                            <th>Vehículo</th>
+                            <th>Fecha y Hora de Ingreso</th>
+                            <th>Frecuencia (Pasadas)</th>
+                            <th>Tipo de Tarifa</th>
+                            <th>Valor Total a Pagar</th> 
+                        </tr>
+                    </thead>
+                    <tbody id="descuentosBody">
+                        <tr>
+                            <td colspan="5" class="sin-datos">Esperando detección de sensor para facturación...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </section>
+        </main>
+
+        <footer class="footer">
+            <p>&copy; 2026 Sistema de Peaje Inteligente - Facultad de Ingeniería. Todos los derechos reservados.</p>
+        </footer>
+    </div>
+
+    <script src="https://www.gstatic.com/firebasejs/9.17.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.17.1/firebase-database-compat.js"></script>
+    
+    <script src="js/app.js"></script>
+</body>
+</html>

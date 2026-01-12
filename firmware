@@ -1,0 +1,264 @@
+#include "esp_camera.h"
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <UniversalTelegramBot.h>
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <ESP32Servo.h>
+
+// ==========================================
+// 1. CONFIGURACIÓN Y CREDENCIALES
+// ==========================================
+const char* ssid = "Prueba";
+const char* password = "katiro20";
+const String botToken = "8523768670:AAFhe86nf9-kESZSlLHmB7lKpGkaU_Ralbs";
+const String chatId = "6308311258";
+// IMPORTANTE: Asegúrate de que esta IP sea la de tu PC donde corre Node.js
+const String serverName = "http://192.168.43.191:3000/upload"; 
+
+// --- Pines Cámara WROVER_KIT ---
+#define PWDN_GPIO_NUM    -1
+#define RESET_GPIO_NUM   -1
+#define XCLK_GPIO_NUM    21
+#define SIOD_GPIO_NUM    26
+#define SIOC_GPIO_NUM    27
+#define Y9_GPIO_NUM      35
+#define Y8_GPIO_NUM      34
+#define Y7_GPIO_NUM      39
+#define Y6_GPIO_NUM      36
+#define Y5_GPIO_NUM      19
+#define Y4_GPIO_NUM      18
+#define Y3_GPIO_NUM       5
+#define Y2_GPIO_NUM       4
+#define VSYNC_GPIO_NUM   25
+#define HREF_GPIO_NUM    23
+#define PCLK_GPIO_NUM    22
+
+// --- Pines Periféricos ---
+const int trigPin = 14; 
+const int echoPin = 12; 
+const int servoPin = 13;
+const int ledVerde = 15;
+const int ledRojo = 2; 
+
+// --- Variables de Control ---
+WiFiClientSecure telegramClient;
+WiFiClientSecure photoClient;
+UniversalTelegramBot bot(botToken, telegramClient);
+Servo myServo;
+
+bool vehiculoPresente = false;
+unsigned long lastTimeBotRan;
+const int botRequestDelay = 1000;
+
+// ==========================================
+// 2. FUNCIONES DE TELEMÁTICA (PST)
+// ==========================================
+
+void enviarServidorNode(camera_fb_t * fb) {
+  HTTPClient http;
+  
+  Serial.println(">>> Enviando foto a Node.js...");
+  http.begin(serverName); 
+  
+  // HEADERS IMPORTANTES
+  http.addHeader("Content-Type", "image/jpeg");
+  // [CRÍTICO] Esto le dice a Node.js: "Soy el sensor real, COBRA y SUMA PASADAS"
+  http.addHeader("x-sensor-real", "true"); 
+
+  int httpResponseCode = http.POST(fb->buf, fb->len);
+  
+  if (httpResponseCode > 0) {
+    String response = http.getString();
+    Serial.println("Respuesta Node.js: " + response);
+  } else {
+    Serial.printf("Error enviando a Node: %d\n", httpResponseCode);
+  }
+  http.end();
+}
+
+void procesarCapturaDoble() {
+  // Limpieza de buffer para asegurar foto actual (evita fotos viejas/verdes)
+  camera_fb_t * fb = esp_camera_fb_get();
+  if (fb) esp_camera_fb_return(fb); 
+  
+  fb = esp_camera_fb_get();
+  if(!fb) {
+    Serial.println("Fallo captura de cámara");
+    return;
+  }
+
+  // 1. Enviar al Servidor Local (Cobra peaje)
+  enviarServidorNode(fb);
+
+  // 2. Enviar a Telegram (Notificación)
+  if (photoClient.connect("api.telegram.org", 443)) {
+    Serial.println(">>> Enviando a Telegram...");
+    String boundary = "esp32_cam";
+    String head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + chatId + 
+                  "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"esp32.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n";
+    String tail = "\r\n--" + boundary + "--\r\n";
+    
+    photoClient.println("POST /bot" + botToken + "/sendPhoto HTTP/1.1");
+    photoClient.println("Host: api.telegram.org");
+    photoClient.println("Content-Length: " + String(head.length() + fb->len + tail.length()));
+    photoClient.println("Content-Type: multipart/form-data; boundary=" + boundary);
+    photoClient.println();
+    photoClient.print(head);
+    photoClient.write(fb->buf, fb->len);
+    photoClient.print(tail);
+    photoClient.stop(); 
+    Serial.println("Telegram enviado.");
+  }
+  esp_camera_fb_return(fb);
+}
+
+// ==========================================
+// 3. FUNCIONES DE CONTROL FÍSICO
+// ==========================================
+
+long medirDistancia() {
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+  long duration = pulseIn(echoPin, HIGH, 20000); // Timeout 20ms
+  if (duration == 0) return 999;
+  return (duration / 2) / 29.1;
+}
+
+// ==========================================
+// 4. SETUP
+// ==========================================
+
+void setup() {
+  Serial.begin(115200);
+  Serial.println("--- INICIANDO SISTEMA DE PEAJE ---");
+
+  // Configuración de Pines
+  pinMode(trigPin, OUTPUT);
+  pinMode(echoPin, INPUT);
+  pinMode(ledVerde, OUTPUT);
+  pinMode(ledRojo, OUTPUT);
+  
+  // CONFIGURACIÓN SERVO (CRÍTICO PARA ESP32)
+  myServo.setPeriodHertz(50); // Frecuencia estándar servos
+  // Ajuste de pulsos: min 500us, max 2400us (Estándar para SG90/MG996R)
+  myServo.attach(servoPin, 500, 2400); 
+  
+  // Estado Inicial
+  myServo.write(10); // Barrera cerrada
+  digitalWrite(ledRojo, HIGH);
+  digitalWrite(ledVerde, LOW);
+
+  // Conexión WiFi
+  WiFi.begin(ssid, password);
+  Serial.print("Conectando WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi Conectado!");
+  
+  telegramClient.setInsecure();
+  photoClient.setInsecure();
+
+  // Configuración Cámara
+  camera_config_t config;
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;
+  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;
+  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;
+  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;
+  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM;
+  config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM;
+  config.pin_href = HREF_GPIO_NUM;
+  config.pin_sscb_sda = SIOD_GPIO_NUM;
+  config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM;
+  config.pin_reset = RESET_GPIO_NUM;
+  config.xclk_freq_hz = 20000000;
+  config.pixel_format = PIXFORMAT_JPEG;
+  config.frame_size = FRAMESIZE_VGA;
+  config.jpeg_quality = 12;
+  config.fb_count = 1;
+
+  if(esp_camera_init(&config) != ESP_OK){
+    Serial.println("Error al iniciar camara");
+    return;
+  }
+  
+  Serial.println("Sistema Listo. Esperando Vehículos...");
+}
+
+// ==========================================
+// 5. LOOP PRINCIPAL
+// ==========================================
+
+void loop() {
+  
+  // --- SECCION COMENTADA: COMANDO MANUAL TELEGRAM ---
+  /*
+  if (millis() > lastTimeBotRan + botRequestDelay) {
+    int numNewMessages = bot.getUpdates(bot.last_message_received + 1);
+    while(numNewMessages) {
+      for (int i=0; i<numNewMessages; i++) {
+        String text = bot.messages[i].text;
+        if (text == "/foto") {
+           Serial.println("Comando manual recibido.");
+           bot.sendMessage(chatId, "Capturando foto manual...", "");
+           delay(200); 
+           procesarCapturaDoble();
+        }
+      }
+      numNewMessages = bot.getUpdates(bot.last_message_received + 1);
+    }
+    lastTimeBotRan = millis();
+  }
+  */
+
+  // --- PRIORIDAD ÚNICA: CONTROL FÍSICO (Sensor) ---
+  long distancia = medirDistancia();
+
+  // Detección de entrada (0 a 6cm)
+  if (distancia > 0 && distancia <= 6) { 
+    if (!vehiculoPresente) { 
+      // Lógica de Estado
+      vehiculoPresente = true;
+      Serial.println(">>> VEHICULO DETECTADO <<<");
+      
+      // 1. Abrir Barrera
+      myServo.write(100); 
+      
+      // 2. Cambiar Semáforo
+      digitalWrite(ledRojo, LOW); 
+      digitalWrite(ledVerde, HIGH);
+      Serial.println("Esperando estabilización...");
+      delay(1000);
+      
+      // 3. Procesar Cobro (Foto -> Node -> Telegram)
+      procesarCapturaDoble(); 
+    }
+  } 
+  // Detección de salida (Mayor a 10cm y bandera activa)
+  else if (distancia > 10 && vehiculoPresente) { 
+    Serial.println(">>> Vehículo saliendo...");
+    delay(1000); // Esperar que termine de pasar el chasis
+    
+    // Resetear Estado
+    vehiculoPresente = false;
+    myServo.write(10); // CERRAR BARRERA
+    digitalWrite(ledRojo, HIGH); 
+    digitalWrite(ledVerde, LOW);
+    Serial.println("Barrera Cerrada.");
+  }
+
+  delay(30); // Estabilización
+}
